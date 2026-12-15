@@ -39,3 +39,7 @@ Desktop.ini
 .mimocode/package-lock.json
 .mimocode/bun.lock
 .mimocode/.cron-lock
+
+# 网页面板运行产物
+web/backups/
+web/data/imported_files.json

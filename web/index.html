@@ -1,0 +1,344 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Money-Pro · 记账面板</title>
+<meta name="color-scheme" content="light">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%230e7a63'/%3E%3Cpath d='M16 46V20h6l10 14 10-14h6v26h-6V31l-10 13-10-13v15z' fill='%23f2e4c8'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">M</div>
+      <div class="brand-text">
+        <strong>Money-Pro</strong>
+        <span>双人记账 · 本地版</span>
+      </div>
+    </div>
+
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-view="dashboard" type="button" aria-label="总览">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z" stroke-linejoin="round"/></svg>
+        <span>总览</span>
+      </button>
+      <button class="nav-item" data-view="ledger" type="button" aria-label="流水">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16M4 12h16M4 19h10" stroke-linecap="round"/></svg>
+        <span>流水</span>
+      </button>
+      <button class="nav-item" data-view="import" type="button" aria-label="导入账单">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 16V4m0 0L7 9m5-5 5 5M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        <span>导入账单</span>
+      </button>
+    </nav>
+
+    <div class="sidebar-spacer"></div>
+
+    <div class="source-card">
+      <span class="live-dot"></span>
+      <div class="source-text">
+        <b>ledger.csv</b>
+        <small id="source-meta">正在读取…</small>
+      </div>
+    </div>
+    <a class="side-link" href="/api/export" download>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12m0 0 4-4m-4 4-4-4M4 20h16" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      导出 CSV
+    </a>
+    <div class="side-note">数据只在本机运行，不上传</div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="page-head">
+        <h1 id="page-title">总览</h1>
+        <p id="page-sub">正在加载…</p>
+      </div>
+      <div class="toolbar">
+        <div class="select-wrap"><select id="year-select" aria-label="年份"></select></div>
+        <div class="select-wrap"><select id="month-select" aria-label="月份"></select></div>
+        <div class="select-wrap"><select id="person-select" aria-label="成员"></select></div>
+        <label class="switch" title="不把转账、小荷包、提现等资金划转计入收支">
+          <input type="checkbox" id="transfer-toggle" checked>
+          <span class="switch-track"><span class="switch-thumb"></span></span>
+          <span class="switch-label">排除转账</span>
+        </label>
+        <button class="btn ghost playback-entry" id="playback-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="m10 8 5 4-5 4V8Z" fill="currentColor" stroke="none"/></svg>
+          动态回放
+        </button>
+        <button class="btn primary" id="add-btn" type="button">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" stroke-linecap="round"/></svg>
+          记一笔
+        </button>
+      </div>
+    </header>
+
+    <div class="content">
+      <!-- ===== 视图：总览 ===== -->
+      <section id="view-dashboard" class="view">
+        <div class="kpi-grid" id="kpi-grid">
+          <article class="kpi-card" data-tone="expense">
+            <div class="kpi-top"><span class="kpi-label">支出</span><span class="kpi-icon">↗</span></div>
+            <div class="kpi-value" id="kpi-expense">—</div>
+            <div class="kpi-foot"><span class="delta" id="kpi-delta">—</span><span class="kpi-compare" id="kpi-compare">较上月</span></div>
+          </article>
+          <article class="kpi-card" data-tone="income">
+            <div class="kpi-top"><span class="kpi-label">收入</span><span class="kpi-icon">↙</span></div>
+            <div class="kpi-value" id="kpi-income">—</div>
+            <div class="kpi-foot"><span class="kpi-hint" id="kpi-income-hint">含红包与收款</span></div>
+          </article>
+          <article class="kpi-card" data-tone="net">
+            <div class="kpi-top"><span class="kpi-label">结余</span><span class="kpi-icon">≈</span></div>
+            <div class="kpi-value" id="kpi-net">—</div>
+            <div class="kpi-foot"><span class="kpi-hint" id="kpi-net-hint">收入 − 支出</span></div>
+          </article>
+          <article class="kpi-card" data-tone="daily">
+            <div class="kpi-top"><span class="kpi-label">日均支出</span><span class="kpi-icon">⌁</span></div>
+            <div class="kpi-value" id="kpi-avg">—</div>
+            <div class="kpi-foot"><span class="kpi-hint" id="kpi-count">— 笔流水</span></div>
+          </article>
+        </div>
+
+        <div class="quality-strip" id="quality-strip" hidden></div>
+
+        <div class="grid-main">
+          <article class="card chart-card">
+            <header class="card-head">
+              <div>
+                <h2>全年收支走势</h2>
+                <p>点击柱子可跳到对应月份</p>
+              </div>
+              <div class="legend-inline"><i class="dot expense"></i>支出<i class="dot income"></i>收入</div>
+            </header>
+            <div class="chart" id="trend-chart"></div>
+          </article>
+
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2>支出构成</h2>
+                <p id="cat-period">—</p>
+              </div>
+              <button class="text-btn" id="cat-detail-btn" type="button">看明细</button>
+            </header>
+            <div class="donut-wrap">
+              <div class="chart donut" id="category-chart"></div>
+              <div class="donut-center"><span>合计支出</span><b id="donut-total">—</b></div>
+            </div>
+            <div class="cat-legend" id="category-legend"></div>
+          </article>
+        </div>
+
+        <div class="grid-sub">
+          <article class="card chart-card">
+            <header class="card-head">
+              <div>
+                <h2>每日支出</h2>
+                <p id="daily-period">—</p>
+              </div>
+              <span class="peak-tag" id="daily-peak">—</span>
+            </header>
+            <div class="chart tall" id="daily-chart"></div>
+          </article>
+
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2>支出 TOP</h2>
+                <p>按商户 / 对方汇总</p>
+              </div>
+            </header>
+            <div class="merchant-list" id="merchant-list"></div>
+          </article>
+
+          <article class="card">
+            <header class="card-head">
+              <div>
+                <h2>成员对比</h2>
+                <p id="person-period">—</p>
+              </div>
+            </header>
+            <div class="person-list" id="person-list"></div>
+          </article>
+        </div>
+
+        <article class="card">
+          <header class="card-head">
+            <div>
+              <h2>最近流水</h2>
+              <p>最新 8 笔记录</p>
+            </div>
+            <button class="text-btn" data-jump="ledger" type="button">查看全部 →</button>
+          </header>
+          <div class="table-wrap flush">
+            <table class="data-table" id="recent-table">
+              <thead><tr><th>日期</th><th>类别</th><th>备注</th><th class="num">金额</th><th>记录人</th></tr></thead>
+              <tbody></tbody>
+            </table>
+          </div>
+        </article>
+      </section>
+
+      <!-- ===== 视图：流水 ===== -->
+      <section id="view-ledger" class="view hidden">
+        <article class="card filter-card">
+          <div class="filter-row">
+            <div class="search-box">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m16.5 16.5 4 4" stroke-linecap="round"/></svg>
+              <input id="tx-search" type="search" placeholder="搜索备注、类别、成员…" autocomplete="off">
+            </div>
+            <div class="select-wrap"><select id="tx-category" aria-label="分类"></select></div>
+            <div class="segmented" id="tx-direction">
+              <button class="active" data-value="" type="button">全部</button>
+              <button data-value="支出" type="button">支出</button>
+              <button data-value="收入" type="button">收入</button>
+            </div>
+            <div class="select-wrap small"><select id="tx-size" aria-label="每页条数"><option value="20">20 条/页</option><option value="50">50 条/页</option><option value="100">100 条/页</option></select></div>
+          </div>
+          <div class="filter-summary" id="tx-summary">—</div>
+          <div class="exact-filter" id="tx-exact" hidden>
+            <span>正在核对 <b id="tx-exact-label"></b></span>
+            <button type="button" data-clear-exact>清除定位</button>
+          </div>
+        </article>
+
+        <article class="card table-card">
+          <div class="table-wrap">
+            <table class="data-table ledger-table">
+              <thead>
+                <tr>
+                  <th class="sortable" data-sort="date">日期</th>
+                  <th>类别</th>
+                  <th>备注</th>
+                  <th class="num sortable" data-sort="amount">金额</th>
+                  <th>收支</th>
+                  <th>支付方式</th>
+                  <th>记录人</th>
+                  <th>来源</th>
+                  <th class="actions-col">操作</th>
+                </tr>
+              </thead>
+              <tbody id="tx-body"></tbody>
+            </table>
+          </div>
+          <div class="table-foot">
+            <span id="tx-total">—</span>
+            <div class="pager" id="tx-pager"></div>
+          </div>
+        </article>
+      </section>
+
+      <!-- ===== 视图：导入账单 ===== -->
+      <section id="view-import" class="view hidden">
+        <article class="card import-hero">
+          <div class="import-hero-main">
+            <div class="import-icon">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 3h7l4 4v14H7V3Z" stroke-linejoin="round"/><path d="M14 3v5h5M10 13h5M10 17h5" stroke-linecap="round"/></svg>
+            </div>
+            <div>
+              <h2>把账单放进固定目录，点一下就能入账</h2>
+              <p>自动扫描 <code>raw_data/</code> 下的微信支付账单与支付宝交易明细，先比对账本再决定导入，重复交易不会二次入账。</p>
+              <div class="dir-pills" id="dir-pills"></div>
+            </div>
+          </div>
+          <div class="import-hero-actions">
+            <button class="btn" id="scan-btn" type="button">重新扫描</button>
+            <a class="btn ghost" href="/api/export" download>导出账本</a>
+          </div>
+        </article>
+
+        <div class="import-note">
+          <span class="note-dot"></span>
+          每次导入前会自动备份 <code>ledger.csv</code> 到 <code>web/backups/</code>；导入仍写入原来的 CSV，现有 Excel 脚本不受影响。
+        </div>
+
+        <div class="file-list" id="file-list">
+          <div class="loading-block">正在扫描账单目录…</div>
+        </div>
+      </section>
+    </div>
+  </main>
+</div>
+
+<div class="toast-stack" id="toast-stack"></div>
+<div class="modal-root" id="modal-root" hidden></div>
+
+<div class="playback-root" id="playback-root" hidden>
+  <div class="playback-head">
+    <div>
+      <span class="playback-kicker">MONEY-PRO / TIME MACHINE</span>
+      <h2>动态回放</h2>
+      <p id="playback-sub">—</p>
+    </div>
+    <div class="playback-head-actions">
+      <div class="playback-period" id="playback-period" role="group" aria-label="回放范围">
+        <button type="button" data-month="single" class="active">单月</button>
+        <select id="playback-month" aria-label="回放月份"></select>
+        <button type="button" data-month="0">全年</button>
+      </div>
+      <label class="playback-dedupe" title="按日期、金额、收支、记录人、备注前 24 字去重，可能误删同日同价的真实消费">
+        <input type="checkbox" id="playback-dedupe" checked>
+        <span class="playback-check-ui"></span>
+        去重口径
+      </label>
+      <button class="playback-exit" id="playback-close" type="button">退出回放</button>
+    </div>
+  </div>
+
+  <div class="playback-loading" id="playback-loading">正在整理时间轴…</div>
+
+  <div class="playback-stage" id="playback-stage" hidden>
+    <div class="playback-main">
+      <div class="playback-now">
+        <div>
+          <span class="playback-now-label">当前时点</span>
+          <div class="playback-date" id="playback-date">—</div>
+        </div>
+        <div class="playback-total">
+          <span id="playback-total-label">累计支出</span>
+          <b id="playback-total">¥0.00</b>
+        </div>
+      </div>
+      <div class="playback-mini">
+        <div><span>累计收入</span><b id="playback-income">¥0.00</b></div>
+        <div><span>结余</span><b id="playback-net">¥0.00</b></div>
+        <div><span>累计笔数</span><b id="playback-count">0</b></div>
+        <div><span id="playback-daily-label">当日支出</span><b id="playback-daily">¥0.00</b></div>
+      </div>
+      <div class="playback-chart" id="playback-chart"></div>
+    </div>
+    <aside class="playback-side">
+      <div class="playback-side-head"><h3>分类累计</h3><span id="playback-tag">—</span></div>
+      <button class="playback-category-chip" id="playback-category-chip" type="button" hidden></button>
+      <div class="playback-bars" id="playback-bars"></div>
+      <p class="playback-side-note" id="playback-note">按当前筛选口径累计</p>
+    </aside>
+  </div>
+
+  <div class="playback-empty" id="playback-empty" hidden>
+    <b>这段时间没有可播放的数据</b>
+    <span>换个月份或成员再试</span>
+  </div>
+
+  <div class="playback-controls" id="playback-controls" hidden>
+    <button class="playback-play" id="playback-play" type="button" aria-label="播放">▶</button>
+    <div class="playback-timeline">
+      <input type="range" id="playback-range" min="0" max="0" value="0" step="1" aria-label="回放进度">
+      <div class="playback-hover" id="playback-hover" hidden><b>—</b><span>—</span></div>
+      <div class="playback-timeline-meta"><span id="playback-start">—</span><span id="playback-end">—</span></div>
+    </div>
+    <div class="playback-speed" id="playback-speed">
+      <button data-speed="1" class="active" type="button">1x</button>
+      <button data-speed="2" type="button">2x</button>
+      <button data-speed="4" type="button">4x</button>
+    </div>
+  </div>
+</div>
+
+<script src="/static/echarts.min.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>
