@@ -30,6 +30,7 @@
     scanLoaded: false,
     dashboardSeq: 0,
     txSeq: 0,
+    modalSeq: 0,
     pendingImport: null,
     playback: { frames: [], data: null, index: 0, timer: null, playing: false, speed: 1, seq: 0, dedupe: true, month: null, lastSingleMonth: null, category: '', chartCategory: null }
   };
@@ -108,6 +109,16 @@
   }
 
   function recordKey(rec) { return String(rec && rec._row); }
+
+  function recordExpected(rec) {
+    return {
+      date: rec.日期,
+      amount: Number(rec.金额).toFixed(2),
+      direction: rec.收支类型,
+      person: rec.记录人,
+      note: rec.备注
+    };
+  }
 
   function putRecords(items) {
     (items || []).forEach((rec) => state.records.set(recordKey(rec), rec));
@@ -270,6 +281,10 @@
     const target = Number(value) || 0;
     const start = Number(el.dataset.value || 0);
     el.dataset.value = String(target);
+    if (el._moneyRaf) {
+      cancelAnimationFrame(el._moneyRaf);
+      el._moneyRaf = null;
+    }
     if (document.hidden || window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
       el.textContent = money(target);
       return;
@@ -280,12 +295,13 @@
       const t = Math.min((now - started) / duration, 1);
       const eased = 1 - Math.pow(1 - t, 3);
       el.textContent = money(start + (target - start) * eased);
-      if (t < 1) requestAnimationFrame(tick);
+      if (t < 1) {
+        el._moneyRaf = requestAnimationFrame(tick);
+      } else {
+        el._moneyRaf = null;
+      }
     }
-    requestAnimationFrame(tick);
-    setTimeout(() => {
-      if (el.dataset.value === String(target)) el.textContent = money(target);
-    }, duration + 120);
+    el._moneyRaf = requestAnimationFrame(tick);
   }
 
   function renderQuality(quality, periodLabel) {
@@ -295,7 +311,7 @@
       chips.push(`<span class="strip-chip warn">未细分（其他） ${quality.other_ratio}% · ${moneyShort(quality.other_amount)}</span>`);
     }
     if (quality.dup_extra > 0) {
-      chips.push(`<button class="strip-chip warn" type="button" data-duplicates>疑似重复 ${quality.dup_extra} 笔</button>`);
+      chips.push(`<button class="strip-chip warn" type="button" data-duplicates title="体检包含转账类；动态回放默认排除转账，所以两处重复数字可能不同">疑似重复 ${quality.dup_extra} 笔</button>`);
     }
     if (quality.transfer_amount > 0) {
       chips.push(`<span class="strip-chip">${state.excludeTransfer ? '已排除转账' : '转账类'} ${moneyShort(quality.transfer_amount)}</span>`);
@@ -387,6 +403,7 @@
     chart.on('click', (params) => {
       if (params.componentType === 'series' && typeof params.dataIndex === 'number') {
         state.month = params.dataIndex + 1;
+        state.tx.page = 1;
         $('#month-select').value = String(state.month);
         loadDashboard();
         if (state.view === 'ledger') loadTransactions();
@@ -414,7 +431,7 @@
         trigger: 'item',
         backgroundColor: 'rgba(20,36,29,.94)', borderWidth: 0, padding: [8, 11],
         textStyle: { color: '#eef5f0', fontSize: 11 },
-        formatter: (p) => `${p.marker}${p.name}<br/>${money(p.value)} · ${p.percent}%`
+        formatter: (p) => `${p.marker}${esc(p.name)}<br/>${money(p.value)} · ${p.percent}%`
       },
       series: [{
         type: 'pie',
@@ -563,6 +580,7 @@
   /* ------------------------------------------------------------------ */
 
   async function loadTransactions() {
+    if (!state.meta) return;
     renderExactFilter();
     const seq = ++state.txSeq;
     const params = new URLSearchParams({
@@ -608,6 +626,7 @@
 
   function renderTransactions(data) {
     state.tx.pages = data.pages;
+    state.tx.page = data.page;
     const tbody = $('#tx-body');
     $('#tx-summary').innerHTML = `共 <b>${data.total.toLocaleString('zh-CN')}</b> 笔 · ` +
       `支出 <b>${money(data.sum_expense)}</b> · 收入 <b>${money(data.sum_income)}</b>`;
@@ -659,7 +678,7 @@
       html += btn(String(n), n, n === page, false);
       last = n;
     });
-    html += btn('›', page + 1, false, page === pages);
+    html += btn('›', page + 1, false, page >= pages);
     container.innerHTML = html;
   }
 
@@ -677,20 +696,30 @@
   }
 
   function fillCategoryOptions(select, direction, selected) {
-    const list = direction === '收入'
+    const base = direction === '收入'
       ? categoryList().filter((c) => c.name === '收入')
       : categoryList().filter((c) => c.name !== '收入');
+    const list = base.slice();
+    // 保留历史记录里的自定义分类，编辑时不能被下拉框悄悄改成第一项
+    if (selected && !list.some((c) => c.name === selected)) {
+      list.unshift({ name: selected, subs: [] });
+    }
     select.innerHTML = list.map((c) => `<option value="${esc(c.name)}">${esc(c.name)}</option>`).join('');
     if (selected && list.some((c) => c.name === selected)) select.value = selected;
   }
 
   function fillSubcategoryOptions(select, cat, selected) {
-    const subs = subcategoriesOf(cat);
+    const subs = subcategoriesOf(cat).slice();
+    if (selected && !subs.includes(selected)) subs.unshift(selected);
     select.innerHTML = subs.map((s) => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
     if (selected && subs.includes(selected)) select.value = selected;
   }
 
   function openRecordModal(rec) {
+    if (!state.meta) {
+      toast('页面还在加载，请稍候再试', 'error');
+      return;
+    }
     const editing = !!rec;
     const direction = rec ? rec.收支类型 : '支出';
     const defaultDate = rec ? rec.日期 : todayLocal();
@@ -701,9 +730,13 @@
     const amount = rec ? Number(rec.金额).toFixed(2) : '';
     const note = rec ? rec.备注 : '';
 
-    const personOptions = state.meta.persons.map((p) =>
+    const persons = state.meta.persons.slice();
+    if (person && !persons.includes(person)) persons.unshift(person);
+    const personOptions = persons.map((p) =>
       `<option value="${esc(p)}" ${p === person ? 'selected' : ''}>${esc(p)}</option>`).join('');
-    const paymentOptions = PAYMENTS.map((p) =>
+    const payments = PAYMENTS.slice();
+    if (payment && !payments.includes(payment)) payments.unshift(payment);
+    const paymentOptions = payments.map((p) =>
       `<option value="${esc(p)}" ${p === payment ? 'selected' : ''}>${esc(p)}</option>`).join('');
 
     const html = `
@@ -778,6 +811,7 @@
       try {
         if (editing) {
           payload.row = rec._row;
+          payload.expected = recordExpected(rec);
           await api('/api/transactions/update', { method: 'POST', body: payload });
           toast('已保存修改');
         } else {
@@ -797,7 +831,7 @@
       $('#form-delete').addEventListener('click', async () => {
         if (!window.confirm(`确定删除 ${rec.日期} 的这笔记录？`)) return;
         try {
-          await api('/api/transactions/delete', { method: 'POST', body: { row: rec._row } });
+          await api('/api/transactions/delete', { method: 'POST', body: { row: rec._row, expected: recordExpected(rec) } });
           toast('已删除');
           closeModal();
           await refreshAfterWrite();
@@ -825,6 +859,10 @@
   async function loadScan(force) {
     if (state.scanLoaded && !force) return;
     const box = $('#file-list');
+    if (!state.meta) {
+      box.innerHTML = '<div class="empty-state"><b>页面还在加载</b>请稍后再打开导入页</div>';
+      return;
+    }
     box.innerHTML = '<div class="loading-block">正在扫描账单目录…</div>';
     try {
       const data = await api('/api/scan');
@@ -832,6 +870,7 @@
       state.scanLoaded = true;
       renderFiles(data);
     } catch (err) {
+      state.scanLoaded = false;
       box.innerHTML = `<div class="empty-state"><b>扫描失败</b>${esc(err.message)}</div>`;
       toast(err.message, 'error');
     }
@@ -885,15 +924,17 @@
     const person = card.querySelector('.file-person').value || card.dataset.person;
     const name = card.querySelector('.file-name').textContent;
     state.pendingImport = { path, person };
-    openModal(`
+    const token = openModal(`
       <div class="modal-head"><div><h3>导入预览</h3><p>${esc(name)}</p></div>
       <button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>
       <div class="modal-body"><div class="loading-block">正在解析账单并比对账本…</div></div>`, true);
     try {
       const data = await api('/api/preview', { method: 'POST', body: { path, person } });
+      if (token !== state.modalSeq) return;
       state.pendingImport.data = data;
       renderPreview(name, data);
     } catch (err) {
+      if (token !== state.modalSeq) return;
       openModal(`
         <div class="modal-head"><div><h3>导入预览</h3><p>${esc(name)}</p></div>
         <button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>
@@ -927,6 +968,7 @@
           <span>${esc(data.range || '—')}</span>
           <span>支出 ${money(data.expense)}</span>
           <span>收入 ${money(data.income)}</span>
+          <span>预览前 ${sample.length} 条</span>
           ${data.registry && data.registry.imported_at ? `<span>上次通过面板导入：${esc(data.registry.imported_at)}</span>` : ''}
         </div>
         <div class="preview-table-wrap">
@@ -997,7 +1039,7 @@
   }
 
   async function openDuplicates() {
-    openModal(`
+    const token = openModal(`
       <div class="modal-head"><div><h3>疑似重复</h3><p>正在比对当前筛选范围内的流水…</p></div>
       <button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>
       <div class="modal-body"><div class="loading-block">正在查找重复记录…</div></div>`, true);
@@ -1008,6 +1050,7 @@
     });
     try {
       const data = await api('/api/duplicates?' + params.toString());
+      if (token !== state.modalSeq) return;
       const groups = data.groups.map((g) => `
         <div class="dup-group">
           <div class="dup-head">
@@ -1015,9 +1058,9 @@
             <span>${esc(g.person)} · ${g.count} 笔</span>
           </div>
           <p class="dup-note">${esc(g.note || '—')}</p>
-          <div class="dup-chips">${g.rows.map((r) => `<span>${esc(r.来源 || '—')} · 第 ${r._row + 2} 行</span>`).join('')}</div>
+          <div class="dup-chips">${g.rows.map((r) => `<span>${esc(r.来源 || '—')} · 第 ${r._row + 1} 条</span>`).join('')}</div>
           <div class="dup-foot">
-            <button class="btn small" type="button" data-dup-locate="${esc(g.note)}" data-dup-direction="${esc(g.direction)}" data-dup-date="${esc(g.date)}" data-dup-amount="${g.amount}">去流水核对 →</button>
+            <button class="btn small" type="button" data-dup-locate="${esc((g.note || '').slice(0, 24))}" data-dup-direction="${esc(g.direction)}" data-dup-date="${esc(g.date)}" data-dup-amount="${g.amount}">去流水核对 →</button>
           </div>
         </div>`).join('');
       openModal(`
@@ -1029,6 +1072,7 @@
         </div>
         <div class="modal-foot"><button class="btn" type="button" data-close>关闭</button></div>`, true);
     } catch (err) {
+      if (token !== state.modalSeq) return;
       openModal(`
         <div class="modal-head"><div><h3>无法读取重复记录</h3><p>${esc(err.message)}</p></div>
         <button class="modal-close" type="button" data-close aria-label="关闭">✕</button></div>
@@ -1042,15 +1086,18 @@
 
   function openModal(html, wide) {
     const root = $('#modal-root');
+    state.modalSeq += 1;
     root.hidden = false;
     root.innerHTML = `<div class="modal-backdrop" data-close></div><div class="modal${wide ? ' wide' : ''}" role="dialog" aria-modal="true">${html}</div>`;
     document.body.classList.add('modal-open');
     const close = root.querySelector('.modal-close');
     if (close) close.focus();
+    return state.modalSeq;
   }
 
   function closeModal() {
     const root = $('#modal-root');
+    state.modalSeq += 1;
     root.hidden = true;
     root.innerHTML = '';
     document.body.classList.remove('modal-open');
@@ -1140,6 +1187,10 @@
   async function openPlayback() {
     const root = $('#playback-root');
     if (!root) return;
+    if (!state.meta) {
+      toast('页面还在加载，请稍候再试', 'error');
+      return;
+    }
     root.hidden = false;
     document.body.classList.add('mode-open');
     const pb = state.playback;
@@ -1149,10 +1200,12 @@
     const prefs = readPlaybackPrefs();
     const queryMonth = new URLSearchParams(window.location.search).get('month');
     const months = state.meta && Array.isArray(state.meta.months) ? state.meta.months.map(Number) : [];
+    const queryMonthNo = queryMonth == null ? null : Number(queryMonth);
+    const queryValid = queryMonthNo === 0 || (Number.isInteger(queryMonthNo) && months.includes(queryMonthNo));
     const savedMonth = prefs.month == null ? null : Number(prefs.month);
     const savedValid = savedMonth === 0 || (Number.isFinite(savedMonth) && months.includes(savedMonth));
-    pb.month = queryMonth != null
-      ? Math.max(parseInt(queryMonth, 10) || 0, 0)
+    pb.month = queryValid
+      ? queryMonthNo
       : (savedValid ? savedMonth : (state.month || 0));
     const savedLast = Number(prefs.lastSingleMonth);
     const fallbackLast = pb.month > 0 ? pb.month : (state.month ? Number(state.month) : null);
@@ -1178,6 +1231,24 @@
     $('#playback-empty').hidden = true;
     $('#playback-controls').hidden = true;
     await loadPlayback();
+  }
+
+  function updatePlaybackText() {
+    const pb = state.playback;
+    const data = pb.data;
+    if (!data) return;
+    const subtitle = [
+      data.period,
+      state.person || '全部成员',
+      data.exclude_transfer ? '已排除转账' : '含转账',
+      data.dedupe ? '去重口径' : '原始账本'
+    ];
+    if (pb.category) subtitle.push(`仅看 ${pb.category}`);
+    $('#playback-sub').textContent = subtitle.join(' · ');
+    const note = data.dedupe
+      ? `已去重 ${data.dropped} 笔；按日期、金额、收支、记录人和备注前 24 字判断，可能误删同日同价的真实消费。`
+      : '当前按原始账本播放，未做重复剔除。';
+    $('#playback-note').textContent = pb.category ? `分类聚焦：${pb.category}；${note}` : note;
   }
 
   async function loadPlayback() {
@@ -1211,18 +1282,7 @@
       $('#playback-empty').hidden = true;
       $('#playback-stage').hidden = false;
       $('#playback-controls').hidden = false;
-      const subtitle = [
-        data.period,
-        state.person || '全部成员',
-        data.exclude_transfer ? '已排除转账' : '含转账',
-        data.dedupe ? '去重口径' : '原始账本'
-      ];
-      if (pb.category) subtitle.push(`仅看 ${pb.category}`);
-      $('#playback-sub').textContent = subtitle.join(' · ');
-      const note = data.dedupe
-        ? `已去重 ${data.dropped} 笔；按日期、金额、收支、记录人和备注前 24 字判断，可能误删同日同价的真实消费。`
-        : '当前按原始账本播放，未做重复剔除。';
-      $('#playback-note').textContent = pb.category ? `分类聚焦：${pb.category}；${note}` : note;
+      updatePlaybackText();
       $('#playback-range').max = String(pb.frames.length - 1);
       $('#playback-range').value = '0';
       $('#playback-start').textContent = pb.frames[0].label;
@@ -1364,7 +1424,8 @@
     const interval = data.mode === 'day' ? Math.max(0, Math.ceil(labels.length / 8) - 1) : 0;
     const total = pb.category
       ? pb.frames.reduce((max, frame) => Math.max(max, playbackFrameExpense(frame)), 0)
-      : (Number(data.total_expense) || 0);
+      : Math.max(Number(data.total_expense) || 0, Number(data.total_income) || 0);
+    const frameDelay = (data.mode === 'month' ? 900 : 620) / (pb.speed || 1);
     const pow = Math.pow(10, Math.floor(Math.log10(Math.max(total, 1))));
     const rough = total / pow;
     const nice = rough <= 1 ? 1 : rough <= 2 ? 2 : rough <= 5 ? 5 : 10;
@@ -1374,7 +1435,7 @@
       pb.chartCategory = pb.category;
     }
     chart.setOption({
-      animationDurationUpdate: 280,
+      animationDurationUpdate: Math.max(90, Math.min(280, frameDelay * 0.75)),
       animationEasingUpdate: 'cubicOut',
       grid: { left: 4, right: 10, top: 30, bottom: 4, containLabel: true },
       legend: {
@@ -1481,6 +1542,7 @@
     pausePlayback();
     pb.category = pb.category === category ? '' : category;
     savePlaybackPrefs();
+    updatePlaybackText();
     renderPlaybackFrame(pb.index);
   }
 
@@ -1611,6 +1673,7 @@
       pausePlayback();
       state.playback.category = '';
       savePlaybackPrefs();
+      updatePlaybackText();
       renderPlaybackFrame(state.playback.index);
     });
     $('#playback-speed').addEventListener('click', (event) => {
@@ -1681,12 +1744,6 @@
     });
 
     $('#add-btn').addEventListener('click', () => openRecordModal(null));
-
-    $$('.nav-item').forEach((btn) => {
-      btn.addEventListener('keydown', (event) => {
-        if (event.key === 'Enter' || event.key === ' ') btn.click();
-      });
-    });
 
     document.addEventListener('click', (event) => {
       const jump = event.target.closest('[data-jump]');
@@ -1822,7 +1879,7 @@
         const rec = state.records.get(del.dataset.delete);
         if (!rec) return;
         if (!window.confirm(`确定删除 ${rec.日期} 的这笔记录？`)) return;
-        api('/api/transactions/delete', { method: 'POST', body: { row: rec._row } })
+        api('/api/transactions/delete', { method: 'POST', body: { row: rec._row, expected: recordExpected(rec) } })
           .then(() => { toast('已删除'); return refreshAfterWrite(); })
           .catch((err) => toast(err.message, 'error'));
         return;

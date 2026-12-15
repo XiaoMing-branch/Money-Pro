@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import csv
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -131,7 +132,7 @@ def backup_ledger():
     ensure_dirs()
     if not LEDGER.exists():
         return None
-    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
     target = BACKUP_DIR / f"ledger-{stamp}.csv"
     shutil.copy2(LEDGER, target)
     backups = sorted(BACKUP_DIR.glob("ledger-*.csv"))
@@ -187,6 +188,32 @@ def parse_date(value):
     return None
 
 
+def parse_year_param(value, default=None):
+    """把查询参数里的年份收敛为合法整数，非法值直接报 400。"""
+    if value in (None, ""):
+        return default
+    try:
+        year = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("年份格式不正确")
+    if year < 1900 or year > 2100:
+        raise ValueError("年份超出支持范围")
+    return year
+
+
+def parse_month_param(value, default=0):
+    """0 表示全年，1-12 表示单月。"""
+    if value in (None, ""):
+        return default
+    try:
+        month = int(value)
+    except (TypeError, ValueError):
+        raise ValueError("月份格式不正确")
+    if month < 0 or month > 12:
+        raise ValueError("月份应在 0-12 之间")
+    return month
+
+
 def record_year(rec):
     return rec["_date"].year if rec["_date"] else 0
 
@@ -203,12 +230,10 @@ def filter_records(records, year=None, month=None, person=None, category=None,
                    direction=None, query=None, exclude_transfer=False, day=None, amount=None):
     out = []
     q = (query or "").strip().lower()
-    try:
-        month_no = int(month) if month else 0
-    except (TypeError, ValueError):
-        month_no = 0
+    year_no = parse_year_param(year)
+    month_no = parse_month_param(month, 0)
     for rec in records:
-        if year and record_year(rec) != int(year):
+        if year_no is not None and record_year(rec) != year_no:
             continue
         if month_no and record_month(rec) != month_no:
             continue
@@ -259,22 +284,24 @@ def merchant_name(note):
 
 
 def dashboard_payload(records, year, month, person, exclude_transfer):
-    year_rows = filter_records(records, year=year, person=person, exclude_transfer=exclude_transfer)
-    period = filter_records(year_rows, month=month or None)
+    year_no = parse_year_param(year)
+    month_no = parse_month_param(month, 0)
+    year_rows = filter_records(records, year=year_no, person=person, exclude_transfer=exclude_transfer)
+    period = filter_records(year_rows, month=month_no or None)
     expense = sum_by(period, "支出")
     income = sum_by(period, "收入")
     count = len(period)
-    days = day_count(int(year), int(month) if month else 0)
+    days = day_count(year_no, month_no)
     avg_day = round(expense / max(days, 1), 2)
 
     # 环比
     prev_expense = 0.0
-    if month:
-        pm, py = (int(month) - 1, int(year)) if int(month) > 1 else (12, int(year) - 1)
+    if month_no:
+        pm, py = (month_no - 1, year_no) if month_no > 1 else (12, year_no - 1)
         prev_expense = sum_by(filter_records(records, year=py, month=pm, person=person,
                                              exclude_transfer=exclude_transfer), "支出")
     else:
-        prev_expense = sum_by(filter_records(records, year=int(year) - 1, person=person,
+        prev_expense = sum_by(filter_records(records, year=year_no - 1, person=person,
                                              exclude_transfer=exclude_transfer), "支出")
     delta = round((expense - prev_expense) / prev_expense * 100, 1) if prev_expense > 0 else None
 
@@ -336,10 +363,10 @@ def dashboard_payload(records, year, month, person, exclude_transfer):
     recent_out = [public_record(r) for r in recent]
 
     # 每日支出：未选月份时取该年最后一个有数据的月份
-    daily_month = int(month) if month else max([record_month(r) for r in year_rows] or [0])
+    daily_month = month_no if month_no else max([record_month(r) for r in year_rows] or [0])
     daily = {"month": daily_month, "days": [], "amount": []}
     if daily_month:
-        days_in_month = day_count(int(year), daily_month)
+        days_in_month = day_count(year_no, daily_month)
         by_day = defaultdict(float)
         for r in year_rows:
             if record_month(r) == daily_month and r["收支类型"] == "支出":
@@ -366,7 +393,7 @@ def dashboard_payload(records, year, month, person, exclude_transfer):
     }
 
     return {
-        "period": {"year": int(year), "month": int(month) if month else 0,
+        "period": {"year": year_no, "month": month_no,
                    "person": person or "", "exclude_transfer": bool(exclude_transfer)},
         "kpi": {
             "expense": expense, "income": income, "net": round(income - expense, 2),
@@ -391,6 +418,23 @@ def public_record(rec):
         "记录人": rec["记录人"], "备注": rec["备注"], "来源": rec["来源"],
         "transfer": rec["_transfer"],
     }
+
+
+def expected_record_mismatch(rec, expected):
+    """前端编辑/删除时带上原记录指纹，防止行号在其它页面操作后错位。"""
+    if not isinstance(expected, dict) or not expected:
+        return False
+    if "date" in expected and str(expected.get("date") or "") != rec["日期"]:
+        return True
+    if "amount" in expected and abs(parse_amount(expected.get("amount")) - rec["_amount"]) > 0.005:
+        return True
+    if "direction" in expected and str(expected.get("direction") or "") != rec["收支类型"]:
+        return True
+    if "person" in expected and str(expected.get("person") or "") != rec["记录人"]:
+        return True
+    if "note" in expected and str(expected.get("note") or "") != rec["备注"]:
+        return True
+    return False
 
 
 def transactions_payload(records, params):
@@ -428,11 +472,13 @@ def transactions_payload(records, params):
         rows.sort(key=lambda x: (x["_date"] or date.min, x["_row"]), reverse=True)
 
     total = len(rows)
+    pages = max((total + size - 1) // size, 1)
+    page = min(page, pages)
     start = (page - 1) * size
     items = [public_record(r) for r in rows[start:start + size]]
     return {
         "items": items, "total": total, "page": page, "page_size": size,
-        "pages": max((total + size - 1) // size, 1),
+        "pages": pages,
         "sum_expense": sum_by(rows, "支出"), "sum_income": sum_by(rows, "收入"),
     }
 
@@ -493,14 +539,8 @@ def playback_payload(records, params):
     person = params.get("person", [""])[0]
     exclude = params.get("exclude_transfer", ["1"])[0] == "1"
     dedupe = params.get("dedupe", ["1"])[0] != "0"
-    try:
-        year_no = int(year)
-    except (TypeError, ValueError):
-        year_no = date.today().year
-    try:
-        month_no = max(int(month), 0)
-    except (TypeError, ValueError):
-        month_no = 0
+    year_no = parse_year_param(year, date.today().year)
+    month_no = parse_month_param(month, 0)
 
     scope = filter_records(records, year=year_no, month=month_no or None,
                            person=person or None, exclude_transfer=exclude)
@@ -847,14 +887,17 @@ def load_registry():
     if not REGISTRY.exists():
         return {}
     try:
-        return json.loads(REGISTRY.read_text(encoding="utf-8"))
+        data = json.loads(REGISTRY.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
     except Exception:
         return {}
 
 
 def save_registry(data):
     ensure_dirs()
-    REGISTRY.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    tmp = REGISTRY.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, REGISTRY)
 
 
 def file_sha1(path: Path):
@@ -927,6 +970,8 @@ def find_file(rel_path):
 
 
 def preview_payload(rel_path, person, records_cache=None):
+    if person not in PERSONS:
+        raise BillError("记录人不在配置中")
     path = find_file(rel_path)
     records = parse_bill(path)
     ledger = read_ledger()
@@ -968,6 +1013,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
@@ -994,6 +1042,27 @@ class Handler(BaseHTTPRequestHandler):
     def _local_only(self):
         return self.client_address[0] in ("127.0.0.1", "::1")
 
+    def _origin_allowed(self):
+        """只接受本机页面发起的写请求，挡住跨站表单/脚本提交。"""
+        origin = self.headers.get("Origin")
+        if not origin:
+            return True
+        try:
+            host = urllib.parse.urlparse(origin).hostname
+        except ValueError:
+            return False
+        return host in ("127.0.0.1", "localhost", "::1")
+
+    def _require_json_request(self):
+        if not self._origin_allowed():
+            self._error("拒绝跨站请求", 403)
+            return False
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            self._error("请求体必须是 application/json", 415)
+            return False
+        return True
+
     # ---------- GET ----------
     def do_GET(self):
         if not self._local_only():
@@ -1013,11 +1082,13 @@ class Handler(BaseHTTPRequestHandler):
             if path == "/api/scan":
                 return self._json({"files": scan_files(), "persons": PERSONS, "dirs": [d.name for d in bill_dirs()]})
             if path == "/api/health":
-                return self._json({"ok": True, "time": datetime.now().isoformat(timespec="seconds")})
+                return self._json({"ok": True, "app": "money-pro", "time": datetime.now().isoformat(timespec="seconds")})
             if path == "/api/export":
                 return self.serve_ledger()
             return self.serve_static(path)
         except BillError as exc:
+            return self._error(str(exc), 400)
+        except ValueError as exc:
             return self._error(str(exc), 400)
         except Exception as exc:
             return self._error(f"服务异常：{exc}", 500)
@@ -1044,15 +1115,12 @@ class Handler(BaseHTTPRequestHandler):
     def dashboard_query(self, query):
         records = read_ledger()
         years = sorted({record_year(r) for r in records if record_year(r)}, reverse=True)
-        year = query.get("year", [str(years[0] if years else date.today().year)])[0]
-        month = query.get("month", ["0"])[0]
+        default_year = years[0] if years else date.today().year
+        year = parse_year_param(query.get("year", [str(default_year)])[0], default_year)
+        month_no = parse_month_param(query.get("month", ["0"])[0], 0)
         person = query.get("person", [""])[0]
         exclude = query.get("exclude_transfer", ["0"])[0] == "1"
-        try:
-            month_no = max(int(month), 0)
-        except (TypeError, ValueError):
-            month_no = 0
-        return dashboard_payload(records, year or date.today().year, month_no, person, exclude)
+        return dashboard_payload(records, year, month_no, person, exclude)
 
     def serve_ledger(self):
         if not LEDGER.exists():
@@ -1062,6 +1130,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/csv; charset=utf-8")
         self.send_header("Content-Disposition", 'attachment; filename="ledger.csv"')
         self.send_header("Content-Length", str(len(data)))
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
@@ -1093,6 +1164,9 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-cache")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
         self.end_headers()
         self.wfile.write(data)
 
@@ -1100,6 +1174,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self._local_only():
             return self._error("仅允许本机访问", 403)
+        if not self._require_json_request():
+            return
         path, _ = self._query()
         try:
             body = self._body()
@@ -1131,6 +1207,8 @@ class Handler(BaseHTTPRequestHandler):
         mode = str(body.get("mode", "new")).strip()
         if not rel or not person:
             raise ValueError("缺少文件路径或记录人")
+        if person not in PERSONS:
+            raise ValueError("记录人不在配置中")
         path = find_file(rel)
         records = parse_bill(path)
         # 同一文件内按订单号去重
@@ -1193,6 +1271,8 @@ class Handler(BaseHTTPRequestHandler):
             ledger = read_ledger()
             if row < 0 or row >= len(ledger):
                 raise ValueError("记录不存在，请刷新页面")
+            if expected_record_mismatch(ledger[row], body.get("expected")):
+                raise ValueError("记录已变化，请刷新页面后重试")
             backup_ledger()
             rows = [{k: r[k] for k in FIELDS} for r in ledger]
             rows[row] = rec
@@ -1208,6 +1288,8 @@ class Handler(BaseHTTPRequestHandler):
             ledger = read_ledger()
             if row < 0 or row >= len(ledger):
                 raise ValueError("记录不存在，请刷新页面")
+            if expected_record_mismatch(ledger[row], body.get("expected")):
+                raise ValueError("记录已变化，请刷新页面后重试")
             backup_ledger()
             rows = [{k: r[k] for k in FIELDS} for r in ledger]
             removed = rows.pop(row)
@@ -1242,16 +1324,49 @@ class Handler(BaseHTTPRequestHandler):
         }
 
 
+class PanelServer(ThreadingHTTPServer):
+    # Windows 的 SO_REUSEADDR 语义会允许两个进程同时监听同一端口，
+    # 这会让账本出现两个写入者，因此 Windows 上必须关掉端口复用。
+    allow_reuse_address = os.name != "nt"
+
+
+def existing_instance(port):
+    """检测目标端口上是否已经跑着 Money-Pro，避免双击两次启动两个写账本的服务。"""
+    conn = None
+    try:
+        # 直接用 http.client，避免系统代理把 127.0.0.1 的健康检查带走
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=0.8)
+        conn.request("GET", "/api/health")
+        resp = conn.getresponse()
+        data = json.loads(resp.read().decode("utf-8"))
+        return isinstance(data, dict) and data.get("app") == "money-pro"
+    except Exception:
+        return False
+    finally:
+        if conn is not None:
+            conn.close()
+
+
 def run(port=8765, open_browser=True):
     ensure_dirs()
     httpd = None
     actual = port
     for candidate in range(port, port + 20):
         try:
-            httpd = ThreadingHTTPServer(("127.0.0.1", candidate), Handler)
+            httpd = PanelServer(("127.0.0.1", candidate), Handler)
             actual = candidate
             break
         except OSError:
+            if existing_instance(candidate):
+                url = f"http://127.0.0.1:{candidate}/"
+                print("=" * 54)
+                print("  Money-Pro 记账面板已经在运行")
+                print(f"  地址：{url}")
+                print("  已直接打开现有面板，没有启动第二个服务")
+                print("=" * 54)
+                if open_browser:
+                    webbrowser.open(url)
+                return
             continue
     if httpd is None:
         print(f"无法在 {port}-{port + 19} 端口启动服务")
